@@ -80,7 +80,13 @@ final class Catalog {
             info.putString("cover_path",t.isNull("cover_path")?"":t.optString("cover_path",""));
             info.putString("thumb_path",t.optString("cover_thumb_path",""));
             info.putString("display_path",t.optString("cover_display_path",""));
+            String thumb=firstPath(info.getString("thumb_path"),info.getString("cover_path"));
+            String display=firstPath(info.getString("display_path"),info.getString("cover_path"),thumb);
+            info.putString("thumb_path",thumb);
+            info.putString("display_path",display);
             m.setExtras(info);
+            Uri artwork=ArtworkProvider.uri(context,thumb);
+            if(artwork!=null)m.setArtworkUri(artwork);
             String audio=t.getString("audio_path");
             // A stable URI is used as the cache key. The actual HTTPS URL is
             // requested only when a network read is required.
@@ -90,35 +96,16 @@ final class Catalog {
         return items;
     }
     static Uri trackUri(String path){return Uri.parse("minimasoul://track/"+Uri.encode(path));}
-    static List<MediaItem> withArtwork(List<MediaItem> titles) throws InterruptedException {
-        if(titles.isEmpty())return titles;
-        ExecutorService pool=Executors.newFixedThreadPool(Math.min(6,titles.size()));
-        try{
-            List<Callable<MediaItem>> jobs=new ArrayList<>();
-            for(MediaItem item:titles)jobs.add(()->{
-                Bundle extras=item.mediaMetadata.extras;
-                String path=extras==null?"":extras.getString("thumb_path","");
-                if(path.isEmpty()||path.equals("null"))path=extras==null?"":extras.getString("cover_path","");
-                String display=extras==null?"":extras.getString("display_path","");
-                if(display.isEmpty()||display.equals("null"))display=extras==null?"":extras.getString("cover_path","");
-                try{
-                    String cover=asset(path);
-                    if(cover!=null){
-                        Bundle updated=new Bundle(extras);
-                        updated.putString("display_path",display);
-                        return item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setArtworkUri(Uri.parse(cover)).setExtras(updated).build()).build();
-                    }
-                }catch(Exception ignored){}
-                return item;
-            });
-            List<Future<MediaItem>> futures=pool.invokeAll(jobs,5,TimeUnit.SECONDS);
-            List<MediaItem> result=new ArrayList<>();
-            for(int i=0;i<titles.size();i++){
-                MediaItem item=titles.get(i);
-                try{if(!futures.get(i).isCancelled())item=futures.get(i).get();}catch(ExecutionException ignored){}
-                result.add(item);
-            }
-            return result;
-        }finally{pool.shutdownNow();}
+    private static String firstPath(String... paths){
+        for(String path:paths)if(path!=null&&!path.isEmpty()&&!"null".equals(path))return path;
+        return "";
+    }
+    static MediaItem forPlayback(Context context,MediaItem item){
+        Bundle info=item.mediaMetadata.extras;
+        if(info==null)return item;
+        Uri artwork=ArtworkProvider.uri(context,info.getString("display_path",""));
+        if(artwork==null)return item;
+        return item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon()
+            .setArtworkUri(artwork).build()).build();
     }
 }
