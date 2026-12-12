@@ -37,6 +37,10 @@ import java.net.URL;
 import java.net.URLConnection;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -49,6 +53,13 @@ public class MainActivity extends Activity {
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final ExecutorService images=Executors.newFixedThreadPool(2);
     private final List<MediaItem> tracks=new ArrayList<>();
+    private final ExecutorService countNetwork=Executors.newSingleThreadExecutor();
+    private Map<String,Long> playCounts=new HashMap<>();
+    private boolean showCounts=false;
+    private final Runnable countClock=new Runnable(){
+        @Override public void run(){if(active){refreshCounts();handler.postDelayed(this,5000);}}
+    };
+    private boolean countsPending=false;
     private LinearLayout list;
     private TextView now,subtitle,status,elapsed,total,section,placeholder;
     private ImageView cover;
@@ -170,13 +181,42 @@ public class MainActivity extends Activity {
             row.setBackground(shape(selected?PANEL:BG,0,5));
             TextView number=text(selected?"♪":String.format(Locale.ROOT,"%02d",i+1),13,selected?ACCENT:MUTED);
             row.addView(number,new LinearLayout.LayoutParams(dp(34),-2));
-            TextView name=text(String.valueOf(item.mediaMetadata.title),16,PAPER);row.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+            LinearLayout labels=new LinearLayout(this);labels.setOrientation(1);
+            TextView name=text(String.valueOf(item.mediaMetadata.title),16,PAPER);labels.addView(name);
+            if(showCounts){
+                long count=playCounts.getOrDefault(item.mediaId,0L);
+                labels.addView(text(count+(count==1?" play":" plays"),12,MUTED));
+            }
+            row.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
             Bundle info=item.mediaMetadata.extras;long duration=info==null?0:info.getLong("duration_ms");
             row.addView(text(duration>0?time(duration):"",12,MUTED));
             row.setContentDescription("Ouvir "+item.mediaMetadata.title);row.setFocusable(true);
             row.setOnClickListener(v->select(item));list.addView(row);line(list);
         }
         section.setText("Lista de músicas · "+tracks.size());
+    }
+    private void refreshCounts(){
+        if(countsPending||!active)return;
+        countsPending=true;
+        countNetwork.execute(()->{
+            try{
+                JSONArray settings=new JSONArray(Catalog.request("/rest/v1/site_settings?id=eq.1&select=show_plays",null));
+                boolean visible=settings.length()>0&&settings.getJSONObject(0).optBoolean("show_plays",true);
+                Map<String,Long> values=new HashMap<>();
+                if(visible){
+                    JSONArray counts=new JSONArray(Catalog.request("/rest/v1/play_counts?select=track_id,plays",null));
+                    for(int i=0;i<counts.length();i++){
+                        JSONObject entry=counts.getJSONObject(i);values.put(entry.getString("track_id"),entry.getLong("plays"));
+                    }
+                }
+                handler.post(()->{
+                    countsPending=false;if(!active||isDestroyed())return;
+                    if(showCounts!=visible||!playCounts.equals(values)){
+                        showCounts=visible;playCounts=values;renderList();
+                    }
+                });
+            }catch(Exception e){handler.post(()->countsPending=false);}
+        });
     }
     private void showTrack(MediaItem item){
         if(item==null)return;
@@ -222,7 +262,7 @@ public class MainActivity extends Activity {
             if(!active||future!=connecting)return;
             try{browser=connecting.get();browser.addListener(listener);load();refreshPlayer();}
             catch(Exception e){status.setText("Não foi possível conectar ao player.");}
-        },getMainExecutor());handler.post(clock);
+        },getMainExecutor());handler.post(clock);handler.post(countClock);
     }
     private void load(){
         MediaBrowser current=browser;
@@ -238,10 +278,10 @@ public class MainActivity extends Activity {
         },getMainExecutor());
     }
     @Override public void onStop(){
-        active=false;handler.removeCallbacks(clock);
+        active=false;handler.removeCallbacks(clock);handler.removeCallbacks(countClock);
         if(browser!=null)browser.removeListener(listener);
         if(future!=null)MediaController.releaseFuture(future);
         future=null;browser=null;super.onStop();
     }
-    @Override public void onDestroy(){images.shutdownNow();super.onDestroy();}
+    @Override public void onDestroy(){images.shutdownNow();countNetwork.shutdownNow();super.onDestroy();}
 }
