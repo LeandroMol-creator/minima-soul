@@ -54,7 +54,7 @@ final class Catalog {
     // authoritative; a recent snapshot avoids repeated requests and a bounded
     // stale snapshot is available during temporary outages.
     static List<MediaItem> loadTitles(Context context) throws Exception {
-        SharedPreferences prefs=context.getSharedPreferences("ms_catalog_v1",Context.MODE_PRIVATE);
+        SharedPreferences prefs=context.getSharedPreferences("ms_catalog_v2",Context.MODE_PRIVATE);
         long age=System.currentTimeMillis()-prefs.getLong("saved_at",0);
         String saved=prefs.getString("tracks",null),raw=null;
         if(saved!=null&&age>=0&&age<5*60*1000L)raw=saved;
@@ -78,6 +78,8 @@ final class Catalog {
             info.putString("subtitle",t.isNull("subtitle")?"":t.optString("subtitle",""));
             info.putLong("duration_ms",Math.max(0,Math.round(t.optDouble("duration",0)*1000)));
             info.putString("cover_path",t.isNull("cover_path")?"":t.optString("cover_path",""));
+            info.putString("thumb_path",t.optString("cover_thumb_path",""));
+            info.putString("display_path",t.optString("cover_display_path",""));
             m.setExtras(info);
             String audio=t.getString("audio_path");
             // A stable URI is used as the cache key. The actual HTTPS URL is
@@ -95,10 +97,17 @@ final class Catalog {
             List<Callable<MediaItem>> jobs=new ArrayList<>();
             for(MediaItem item:titles)jobs.add(()->{
                 Bundle extras=item.mediaMetadata.extras;
-                String path=extras==null?"":extras.getString("cover_path","");
+                String path=extras==null?"":extras.getString("thumb_path","");
+                if(path.isEmpty()||path.equals("null"))path=extras==null?"":extras.getString("cover_path","");
+                String display=extras==null?"":extras.getString("display_path","");
+                if(display.isEmpty()||display.equals("null"))display=extras==null?"":extras.getString("cover_path","");
                 try{
                     String cover=asset(path);
-                    if(cover!=null)return item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setArtworkUri(Uri.parse(cover)).build()).build();
+                    if(cover!=null){
+                        Bundle updated=new Bundle(extras);
+                        updated.putString("display_path",display);
+                        return item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setArtworkUri(Uri.parse(cover)).setExtras(updated).build()).build();
+                    }
                 }catch(Exception ignored){}
                 return item;
             });
