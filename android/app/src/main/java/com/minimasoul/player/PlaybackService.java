@@ -1,6 +1,21 @@
 package com.minimasoul.player;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.net.Uri;
+import java.io.File;
+import java.io.IOException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import androidx.media3.database.StandaloneDatabaseProvider;
+import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DataSpec;
+import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.ResolvingDataSource;
+import androidx.media3.datasource.cache.CacheDataSource;
+import androidx.media3.datasource.cache.SimpleCache;
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor;
+import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -22,11 +37,88 @@ public class PlaybackService extends MediaLibraryService {
     private MediaLibrarySession session;
     private PlayTracker tracker;
     private final ListeningExecutorService io=MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor());
+    private final ListeningExecutorService artworkWorker=MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor());
     private List<MediaItem> catalog=Collections.emptyList();
-    private long loadedAt;
-    private List<MediaItem> catalog() throws Exception {
-        if(catalog.isEmpty() || System.currentTimeMillis()-loadedAt>300000){catalog=Catalog.load();loadedAt=System.currentTimeMillis();}
+    private volatile ListenableFuture<List<MediaItem>> artworkTask;
+    private long loadedAt=-1;
+    private SimpleCache audioCache;
+    private boolean destroying;
+
+    // Called only from the catalog IO executor. The car can receive titles
+    // immediately; the phone waits briefly for its artwork, in parallel.
+    private List<MediaItem> catalog(boolean waitForArtwork) throws Exception {
+        long now=SystemClock.elapsedRealtime();
+        if(loadedAt<0||now-loadedAt>300000){
+            if(artworkTask!=null)artworkTask.cancel(true);
+            catalog=Catalog.loadTitles(this);
+            loadedAt=SystemClock.elapsedRealtime();
+            final List<MediaItem> titles=catalog;
+            final ListenableFuture<List<MediaItem>> task=artworkWorker.submit(()->Catalog.withArtwork(titles));
+            artworkTask=task;
+            Futures.addCallback(task,new FutureCallback<List<MediaItem>>(){
+                @Override public void onSuccess(List<MediaItem> enriched){
+                    if(destroying||session==null||enriched==null||artworkTask!=task)return;
+                    session.notifyChildrenChanged("songs",enriched.size(),null);
+                    session.notifyChildrenChanged("root",enriched.size(),null);
+                    Map<String,MediaItem> byId=new HashMap<>();
+                    for(MediaItem item:enriched)byId.put(item.mediaId,item);
+                    for(int i=0;i<player.getMediaItemCount();i++){
+                        MediaItem old=player.getMediaItemAt(i),fresh=byId.get(old.mediaId);
+                        if(fresh!=null&&fresh.mediaMetadata.artworkUri!=null
+                            &&old.mediaMetadata.artworkUri==null
+                            &&old.localConfiguration!=null&&fresh.localConfiguration!=null
+                            &&old.localConfiguration.uri.equals(fresh.localConfiguration.uri)){
+                            player.replaceMediaItem(i,old.buildUpon().setMediaMetadata(fresh.mediaMetadata).build());
+                        }
+                    }
+                }
+                @Override public void onFailure(Throwable error){
+                    if(!destroying)Log.w("MinimaSoul","Artwork not available",error);
+                }
+            },getMainExecutor());
+        }
+        if(artworkTask!=null&&(waitForArtwork||artworkTask.isDone())){
+            try{return artworkTask.get(5,TimeUnit.SECONDS);}
+            catch(java.util.concurrent.ExecutionException|java.util.concurrent.TimeoutException|java.util.concurrent.CancellationException e){
+                Log.w("MinimaSoul","Returning titles without all artwork");
+            }
+        }
         return catalog;
+    }
+
+    private DataSource.Factory audioSources(){
+        DefaultHttpDataSource.Factory http=new DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(10000).setReadTimeoutMs(15000)
+            .setUserAgent("MinimaSoul/1.0");
+        Map<Uri,Uri> stableUris=new ConcurrentHashMap<>();
+        ResolvingDataSource.Factory upstream=new ResolvingDataSource.Factory(http,new ResolvingDataSource.Resolver(){
+            @Override public DataSpec resolveDataSpec(DataSpec spec) throws IOException {
+                if(!"minimasoul".equals(spec.uri.getScheme()))return spec;
+                try{
+                    String url=Catalog.asset(spec.uri.getLastPathSegment());
+                    if(url==null)throw new IOException("Missing audio source");
+                    Uri resolved=Uri.parse(url);stableUris.put(resolved,spec.uri);
+                    return spec.withUri(resolved);
+                }catch(Exception e){throw new IOException("Unable to load audio",e);}
+            }
+            @Override public Uri resolveReportedUri(Uri uri){
+                Uri stable=stableUris.get(uri);
+                return stable==null?uri:stable;
+            }
+        });
+        try{
+            audioCache=new SimpleCache(new File(getCacheDir(),"ms_audio_v1"),
+                new LeastRecentlyUsedCacheEvictor(200L*1024L*1024L),
+                new StandaloneDatabaseProvider(getApplicationContext()));
+            audioCache.checkInitialization();
+            return new CacheDataSource.Factory().setCache(audioCache)
+                .setUpstreamDataSourceFactory(upstream)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
+        }catch(Exception e){
+            Log.w("MinimaSoul","Disk cache unavailable; using streaming",e);
+            if(audioCache!=null){audioCache.release();audioCache=null;}
+            return upstream;
+        }
     }
     private MediaItem folder(String id,String title){
         return new MediaItem.Builder().setMediaId(id)
@@ -38,7 +130,14 @@ public class PlaybackService extends MediaLibraryService {
     }
     @Override public void onCreate(){
         super.onCreate();
-        player=new ExoPlayer.Builder(this).build();
+        DefaultLoadControl loadControl=new DefaultLoadControl.Builder()
+            .setBufferDurationsMs(60000,120000,5000,10000)
+            .setPrioritizeTimeOverSizeThresholds(true).build();
+        player=new ExoPlayer.Builder(this)
+            .setLoadControl(loadControl)
+            .setMediaSourceFactory(new DefaultMediaSourceFactory(this).setDataSourceFactory(audioSources()))
+            .build();
+        player.setPreloadConfiguration(new ExoPlayer.PreloadConfiguration(30_000_000L));
         player.setAudioAttributes(new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),true);
         player.setHandleAudioBecomingNoisy(true);
         tracker=new PlayTracker(player);
@@ -57,7 +156,7 @@ public class PlaybackService extends MediaLibraryService {
                 }
                 return io.submit(()->{
                     try{
-                        List<MediaItem> all=catalog();
+                        List<MediaItem> all=catalog(localBrowser(c));
                         if("songs".equals(parent)||!localBrowser(c)){
                             return LibraryResult.ofItemList(ImmutableList.copyOf(all),p);
                         }
@@ -72,15 +171,15 @@ public class PlaybackService extends MediaLibraryService {
                 });
             }
             @Override public ListenableFuture<LibraryResult<MediaItem>> onGetItem(MediaLibrarySession s,MediaSession.ControllerInfo c,String id){
-                return io.submit(()->{if(id.equals("root")||id.equals("car-root"))return LibraryResult.ofItem(folder(id,"Minima Soul"),null);if(id.equals("songs"))return LibraryResult.ofItem(folder(id,"Músicas"),null);for(MediaItem item:catalog())if(item.mediaId.equals(id))return LibraryResult.ofItem(item,null);return LibraryResult.ofError(SessionError.ERROR_BAD_VALUE);});
+                return io.submit(()->{if(id.equals("root")||id.equals("car-root"))return LibraryResult.ofItem(folder(id,"Minima Soul"),null);if(id.equals("songs"))return LibraryResult.ofItem(folder(id,"Músicas"),null);for(MediaItem item:catalog(localBrowser(c)))if(item.mediaId.equals(id))return LibraryResult.ofItem(item,null);return LibraryResult.ofError(SessionError.ERROR_BAD_VALUE);});
             }
             @Override public ListenableFuture<MediaSession.MediaItemsWithStartPosition> onSetMediaItems(MediaSession s,MediaSession.ControllerInfo c,List<MediaItem> requested,int index,long position){
-                return io.submit(()->{List<MediaItem> all=catalog();List<MediaItem> queue=new ArrayList<>();int selected=0;String id=requested.isEmpty()?"":requested.get(Math.max(0,Math.min(index,requested.size()-1))).mediaId;for(MediaItem item:all){if(item.mediaId.equals(id))selected=queue.size();queue.add(Catalog.resolve(item));}return new MediaSession.MediaItemsWithStartPosition(queue,selected,position==C.TIME_UNSET?0:position);});
+                return io.submit(()->{List<MediaItem> all=catalog(localBrowser(c));List<MediaItem> queue=new ArrayList<>();int selected=0;String id=requested.isEmpty()?"":requested.get(Math.max(0,Math.min(index,requested.size()-1))).mediaId;for(MediaItem item:all){if(item.mediaId.equals(id))selected=queue.size();queue.add(item);}return new MediaSession.MediaItemsWithStartPosition(queue,selected,position==C.TIME_UNSET?0:position);});
             }
         }).setSessionActivity(pi).build();
     }
     @Override public MediaLibrarySession onGetSession(MediaSession.ControllerInfo info){return session;}
-    @Override public void onDestroy(){tracker.close();session.release();player.release();io.shutdownNow();super.onDestroy();}
+    @Override public void onDestroy(){destroying=true;tracker.close();session.release();player.release();io.shutdownNow();artworkWorker.shutdownNow();if(audioCache!=null)audioCache.release();super.onDestroy();}
 
     // Track actual playback progress here, not in the Activity, so car playback
     // and playback with the phone screen off use the same server tickets.
