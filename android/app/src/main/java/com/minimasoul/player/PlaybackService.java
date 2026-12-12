@@ -203,7 +203,7 @@ public class PlaybackService extends MediaLibraryService {
                 // Car hosts require browsable root children and do not paginate.
                 if("car-root".equals(parent)){
                     return Futures.immediateFuture(LibraryResult.ofItemList(
-                        ImmutableList.of(folder("songs","Músicas")),p));
+                        ImmutableList.of(folder("songs","Minima Soul")),p));
                 }
                 if(!"songs".equals(parent)&&!"root".equals(parent)){
                     return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.of(),p));
@@ -225,7 +225,7 @@ public class PlaybackService extends MediaLibraryService {
                 });
             }
             @Override public ListenableFuture<LibraryResult<MediaItem>> onGetItem(MediaLibrarySession s,MediaSession.ControllerInfo c,String id){
-                return io.submit(()->{if(id.equals("root")||id.equals("car-root"))return LibraryResult.ofItem(folder(id,"Minima Soul"),null);if(id.equals("songs"))return LibraryResult.ofItem(folder(id,"Músicas"),null);for(MediaItem item:catalog(localBrowser(c)))if(item.mediaId.equals(id))return LibraryResult.ofItem(item,null);return LibraryResult.ofError(SessionError.ERROR_BAD_VALUE);});
+                return io.submit(()->{if(id.equals("root")||id.equals("car-root"))return LibraryResult.ofItem(folder(id,"Minima Soul"),null);if(id.equals("songs"))return LibraryResult.ofItem(folder(id,"Minima Soul"),null);for(MediaItem item:catalog(localBrowser(c)))if(item.mediaId.equals(id))return LibraryResult.ofItem(item,null);return LibraryResult.ofError(SessionError.ERROR_BAD_VALUE);});
             }
             @Override public ListenableFuture<MediaSession.MediaItemsWithStartPosition> onSetMediaItems(MediaSession s,MediaSession.ControllerInfo c,List<MediaItem> requested,int index,long position){
                 return io.submit(()->{List<MediaItem> all=catalog(localBrowser(c));List<MediaItem> queue=new ArrayList<>();int selected=0;String id=requested.isEmpty()?"":requested.get(Math.max(0,Math.min(index,requested.size()-1))).mediaId;for(MediaItem item:all){if(item.mediaId.equals(id))selected=queue.size();queue.add(item);}return new MediaSession.MediaItemsWithStartPosition(queue,selected,position==C.TIME_UNSET?0:position);});
