@@ -1,6 +1,7 @@
 package com.minimasoul.player;
 
 import android.net.Uri;
+import android.os.Bundle;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import org.json.*;
@@ -35,6 +36,11 @@ final class Catalog {
         for(int i=0;i<arr.length();i++){
             JSONObject t=arr.getJSONObject(i);
             MediaMetadata.Builder m=new MediaMetadata.Builder().setTitle(t.getString("title")).setArtist("Minima Soul").setIsPlayable(true).setIsBrowsable(false);
+            Bundle info=new Bundle();
+            info.putString("lyrics",t.isNull("lyrics")?"":t.optString("lyrics",""));
+            info.putString("subtitle",t.isNull("subtitle")?"":t.optString("subtitle",""));
+            info.putLong("duration_ms",Math.max(0,Math.round(t.optDouble("duration",0)*1000)));
+            m.setExtras(info);
             try{String cover=asset(t.optString("cover_path"));if(cover!=null)m.setArtworkUri(Uri.parse(cover));}catch(Exception ignored){}
             // Keep the storage path, not an expiring signed URL, in the item until playback.
             String audio=t.getString("audio_path");
