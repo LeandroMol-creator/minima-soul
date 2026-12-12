@@ -17,6 +17,8 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import android.os.Handler;
+import android.os.Bundle;
+import java.util.concurrent.Future;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
@@ -43,6 +45,57 @@ public class PlaybackService extends MediaLibraryService {
     private long loadedAt=-1;
     private SimpleCache audioCache;
     private boolean destroying;
+    private final ExecutorService playbackArtworkWorker=Executors.newSingleThreadExecutor();
+    private final Handler playbackArtworkHandler=new Handler(Looper.getMainLooper());
+    private Future<?> playbackArtworkTask;
+    private long playbackArtworkGeneration;
+
+    // Browsing keeps the 128px images in the catalog. Only the current
+    // playback item receives the larger cover, without changing its audio.
+    private final Player.Listener playbackArtworkListener=new Player.Listener(){
+        @Override public void onMediaItemTransition(MediaItem item,int reason){
+            requestPlaybackArtwork(item);
+        }
+    };
+    private void requestPlaybackArtwork(MediaItem item){
+        long generation=++playbackArtworkGeneration;
+        if(playbackArtworkTask!=null)playbackArtworkTask.cancel(true);
+        if(destroying||item==null)return;
+        Bundle extras=item.mediaMetadata.extras;
+        if(extras==null)return;
+        String display=extras.getString("display_path","");
+        if(display.isEmpty()||display.equals("null"))return;
+        if(display.equals(extras.getString("playback_artwork_path","")))return;
+        final String path=display;
+        final String id=item.mediaId;
+        fetchPlaybackArtwork(id,path,generation,0);
+    }
+    private void fetchPlaybackArtwork(String id,String path,long generation,int attempt){
+        if(destroying||generation!=playbackArtworkGeneration)return;
+        playbackArtworkTask=playbackArtworkWorker.submit(()->{
+            try{
+                String url=Catalog.asset(path);
+                if(url==null)throw new IOException("Missing display cover");
+                playbackArtworkHandler.post(()->{
+                    if(destroying||generation!=playbackArtworkGeneration)return;
+                    MediaItem current=player.getCurrentMediaItem();
+                    if(current==null||!id.equals(current.mediaId))return;
+                    Bundle old=current.mediaMetadata.extras;
+                    if(old==null||!path.equals(old.getString("display_path","")))return;
+                    Bundle updated=new Bundle(old);
+                    updated.putString("playback_artwork_path",path);
+                    MediaMetadata metadata=current.mediaMetadata.buildUpon()
+                        .setArtworkUri(Uri.parse(url)).setExtras(updated).build();
+                    player.replaceMediaItem(player.getCurrentMediaItemIndex(),
+                        current.buildUpon().setMediaMetadata(metadata).build());
+                });
+            }catch(Exception e){
+                Log.w("MinimaSoul","Display artwork unavailable; keeping thumbnail",e);
+                if(attempt<1)playbackArtworkHandler.postDelayed(
+                    ()->fetchPlaybackArtwork(id,path,generation,attempt+1),2500);
+            }
+        });
+    }
 
     // Called only from the catalog IO executor. The car can receive titles
     // immediately; the phone waits briefly for its artwork, in parallel.
@@ -140,6 +193,7 @@ public class PlaybackService extends MediaLibraryService {
         player.setPreloadConfiguration(new ExoPlayer.PreloadConfiguration(30_000_000L));
         player.setAudioAttributes(new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),true);
         player.setHandleAudioBecomingNoisy(true);
+        player.addListener(playbackArtworkListener);
         tracker=new PlayTracker(player);
         tracker.start();
         PendingIntent pi=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
@@ -179,7 +233,7 @@ public class PlaybackService extends MediaLibraryService {
         }).setSessionActivity(pi).build();
     }
     @Override public MediaLibrarySession onGetSession(MediaSession.ControllerInfo info){return session;}
-    @Override public void onDestroy(){destroying=true;tracker.close();session.release();player.release();io.shutdownNow();artworkWorker.shutdownNow();if(audioCache!=null)audioCache.release();super.onDestroy();}
+    @Override public void onDestroy(){destroying=true;playbackArtworkGeneration++;player.removeListener(playbackArtworkListener);playbackArtworkHandler.removeCallbacksAndMessages(null);if(playbackArtworkTask!=null)playbackArtworkTask.cancel(true);playbackArtworkWorker.shutdownNow();tracker.close();session.release();player.release();io.shutdownNow();artworkWorker.shutdownNow();if(audioCache!=null)audioCache.release();super.onDestroy();}
 
     // Track actual playback progress here, not in the Activity, so car playback
     // and playback with the phone screen off use the same server tickets.
