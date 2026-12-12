@@ -3,6 +3,7 @@ package com.minimasoul.player;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ComponentName;
+import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -169,6 +170,21 @@ public class MainActivity extends Activity {
         section=text("Lista de músicas",24,PAPER);section.setTypeface(Typeface.SERIF);base.addView(section);
         gap(base,8);list=new LinearLayout(this);list.setOrientation(1);base.addView(list);
         gap(base,20);TextView footer=text("Minima Soul · Projeto pessoal e experimental",12,MUTED);footer.setGravity(Gravity.CENTER);base.addView(footer);
+        gap(base,8);
+        TextView privacy=text("Política de privacidade",13,MUTED);
+        privacy.setGravity(Gravity.CENTER);
+        privacy.setPaintFlags(privacy.getPaintFlags()|android.graphics.Paint.UNDERLINE_TEXT_FLAG);
+        privacy.setPadding(dp(8),dp(12),dp(8),dp(12));
+        privacy.setFocusable(true);
+        privacy.setOnClickListener(v->{
+            try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://leandromol-creator.github.io/minima-soul/privacy.html")));}
+            catch(android.content.ActivityNotFoundException e){
+                new AlertDialog.Builder(this).setTitle("Política de privacidade")
+                    .setMessage("https://leandromol-creator.github.io/minima-soul/privacy.html")
+                    .setPositiveButton("Fechar",null).show();
+            }
+        });
+        base.addView(privacy);
         createLoadingScreen(content);
         setContentView(shell);refreshPlayer();
     }
