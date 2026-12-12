@@ -18,6 +18,7 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -65,6 +66,14 @@ public class MainActivity extends Activity {
     private ImageView cover;
     private Button play,previous,next,lyrics;
     private SeekBar progress;
+    private ScrollView playerScreen;
+    private LinearLayout loadingScreen;
+    private TextView loadingMessage;
+    private ProgressBar loadingIndicator;
+    private Button retryLoading;
+    private boolean catalogReady=false;
+    private int connectionGeneration=0;
+    private Runnable loadingTimeout;
     private boolean dragging=false, active=false;
     private String shownId="",artKey="",lyricText="";
     private final Runnable clock=new Runnable(){
@@ -100,8 +109,12 @@ public class MainActivity extends Activity {
             v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),
                 insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());return insets;
         });
+        FrameLayout content=new FrameLayout(this);
+        shell.addView(content,new LinearLayout.LayoutParams(-1,-1));
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
-        shell.addView(scroll,new LinearLayout.LayoutParams(-1,-1));
+        playerScreen=scroll;
+        content.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
+        playerScreen.setVisibility(View.INVISIBLE);
         LinearLayout base=new LinearLayout(this);base.setOrientation(1);base.setPadding(dp(22),dp(20),dp(22),dp(30));
         scroll.addView(base,new ScrollView.LayoutParams(-1,-2));
         TextView brand=text("Minima Soul",32,PAPER);brand.setTypeface(Typeface.SERIF,Typeface.ITALIC);
@@ -156,7 +169,89 @@ public class MainActivity extends Activity {
         section=text("Lista de músicas",24,PAPER);section.setTypeface(Typeface.SERIF);base.addView(section);
         gap(base,8);list=new LinearLayout(this);list.setOrientation(1);base.addView(list);
         gap(base,20);TextView footer=text("Minima Soul · Projeto pessoal e experimental",12,MUTED);footer.setGravity(Gravity.CENTER);base.addView(footer);
+        createLoadingScreen(content);
         setContentView(shell);refreshPlayer();
+    }
+    private void createLoadingScreen(FrameLayout content){
+        loadingScreen=new LinearLayout(this);
+        loadingScreen.setOrientation(LinearLayout.VERTICAL);
+        loadingScreen.setGravity(Gravity.CENTER);
+        loadingScreen.setPadding(dp(28),dp(16),dp(28),dp(16));
+        loadingScreen.setBackgroundColor(BG);
+        loadingScreen.setClickable(true);
+        ImageView logo=new ImageView(this);
+        // Read the launcher icon from the installed application, including
+        // the custom vinyl icon configured locally in AndroidManifest.xml.
+        logo.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
+        logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        logo.setContentDescription("Minima Soul");
+        loadingScreen.addView(logo,new LinearLayout.LayoutParams(dp(160),dp(160)));
+        gap(loadingScreen,16);
+        TextView brand=text("Minima Soul",32,PAPER);
+        brand.setTypeface(Typeface.SERIF,Typeface.ITALIC);
+        brand.setGravity(Gravity.CENTER);loadingScreen.addView(brand);
+        gap(loadingScreen,24);
+        loadingIndicator=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        loadingIndicator.setIndeterminate(true);
+        loadingIndicator.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
+        loadingScreen.addView(loadingIndicator,new LinearLayout.LayoutParams(dp(112),dp(4)));
+        gap(loadingScreen,14);
+        loadingMessage=text("Carregando músicas…",14,MUTED);
+        loadingMessage.setGravity(Gravity.CENTER);
+        loadingMessage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        loadingScreen.addView(loadingMessage);
+        gap(loadingScreen,16);
+        retryLoading=button("Tentar novamente",false);
+        retryLoading.setVisibility(View.GONE);
+        retryLoading.setOnClickListener(v->{if(active)connectPlayer();});
+        loadingScreen.addView(retryLoading,new LinearLayout.LayoutParams(dp(190),dp(48)));
+        content.addView(loadingScreen,new FrameLayout.LayoutParams(-1,-1));
+    }
+    private void showLoading(){
+        loadingScreen.animate().cancel();loadingScreen.setAlpha(1f);
+        playerScreen.setVisibility(View.INVISIBLE);
+        loadingScreen.setVisibility(View.VISIBLE);
+        loadingMessage.setText("Carregando músicas…");
+        loadingIndicator.setVisibility(View.VISIBLE);
+        retryLoading.setVisibility(View.GONE);
+    }
+    private void showLoadingError(String message){
+        loadingScreen.animate().cancel();loadingScreen.setAlpha(1f);
+        playerScreen.setVisibility(View.INVISIBLE);
+        loadingScreen.setVisibility(View.VISIBLE);
+        loadingMessage.setText(message);
+        loadingIndicator.setVisibility(View.GONE);
+        retryLoading.setVisibility(View.VISIBLE);
+    }
+    private void revealPlayer(){
+        playerScreen.setVisibility(View.VISIBLE);
+        if(loadingScreen.getVisibility()!=View.VISIBLE)return;
+        loadingIndicator.setVisibility(View.INVISIBLE);
+        loadingScreen.animate().cancel();
+        loadingScreen.animate().alpha(0f).setDuration(180)
+            .withEndAction(()->{
+                loadingScreen.setVisibility(View.GONE);
+                loadingScreen.setAlpha(1f);
+            }).start();
+    }
+    private void cancelLoadingTimeout(){
+        if(loadingTimeout!=null){handler.removeCallbacks(loadingTimeout);loadingTimeout=null;}
+    }
+    private void disconnectPlayer(){
+        cancelLoadingTimeout();
+        if(browser!=null)browser.removeListener(listener);
+        if(future!=null)MediaController.releaseFuture(future);
+        future=null;browser=null;
+    }
+    private void loadingFailed(int generation,String message){
+        if(!active||generation!=connectionGeneration)return;
+        connectionGeneration++;
+        disconnectPlayer();
+        refreshPlayer();
+        if(catalogReady){
+            status.setText(message+" Reabra o aplicativo para tentar novamente.");
+            revealPlayer();
+        }else showLoadingError(message);
     }
     private static String time(long ms){
         if(ms==C.TIME_UNSET||ms<0)return "0:00";long s=ms/1000;
@@ -256,32 +351,60 @@ public class MainActivity extends Activity {
     }
     @Override public void onStart(){
         super.onStart();active=true;
-        ListenableFuture<MediaBrowser> connecting=new MediaBrowser.Builder(this,new SessionToken(this,new ComponentName(this,PlaybackService.class))).buildAsync();
-        future=connecting;
-        connecting.addListener(()->{
-            if(!active||future!=connecting)return;
-            try{browser=connecting.get();browser.addListener(listener);load();refreshPlayer();}
-            catch(Exception e){status.setText("Não foi possível conectar ao player.");}
-        },getMainExecutor());handler.post(clock);handler.post(countClock);
+        connectPlayer();
+        handler.post(clock);handler.post(countClock);
     }
-    private void load(){
+    private void connectPlayer(){
+        disconnectPlayer();
+        final int generation=++connectionGeneration;
+        if(!catalogReady)showLoading();
+        else status.setText("Conectando ao player…");
+        loadingTimeout=()->loadingFailed(generation,"Não foi possível carregar as músicas. Verifique sua conexão.");
+        handler.postDelayed(loadingTimeout,30000);
+        try{
+            ListenableFuture<MediaBrowser> connecting=new MediaBrowser.Builder(this,new SessionToken(this,new ComponentName(this,PlaybackService.class))).buildAsync();
+            future=connecting;
+            connecting.addListener(()->{
+                if(!active||generation!=connectionGeneration||future!=connecting)return;
+                try{
+                    browser=connecting.get();
+                    browser.addListener(listener);
+                    load(generation);
+                    refreshPlayer();
+                }catch(Exception e){
+                    loadingFailed(generation,"Não foi possível conectar ao player.");
+                }
+            },getMainExecutor());
+        }catch(Exception e){
+            loadingFailed(generation,"Não foi possível conectar ao player.");
+        }
+    }
+    private void load(int generation){
         MediaBrowser current=browser;
         ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> result=current.getChildren("root",0,100,null);
         result.addListener(()->{
-            if(!active||browser!=current)return;
-            try{List<MediaItem> data=result.get().value;if(data==null)throw new Exception();
+            if(!active||generation!=connectionGeneration||browser!=current)return;
+            try{
+                List<MediaItem> data=result.get().value;
+                if(data==null)throw new Exception();
                 tracks.clear();tracks.addAll(data);renderList();
                 MediaItem item=current.getCurrentMediaItem();
                 if(item!=null)showTrack(item);else if(!tracks.isEmpty())showTrack(tracks.get(0));
-                status.setText(tracks.isEmpty()?"Novas músicas em breve.":"");refreshPlayer();
-            }catch(Exception e){status.setText("Não foi possível carregar as músicas. Reabra o aplicativo.");}
+                status.setText(tracks.isEmpty()?"Novas músicas em breve.":"");
+                refreshPlayer();
+                cancelLoadingTimeout();
+                catalogReady=true;
+                revealPlayer();
+            }catch(Exception e){
+                loadingFailed(generation,"Não foi possível carregar as músicas. Verifique sua conexão.");
+            }
         },getMainExecutor());
     }
     @Override public void onStop(){
-        active=false;handler.removeCallbacks(clock);handler.removeCallbacks(countClock);
-        if(browser!=null)browser.removeListener(listener);
-        if(future!=null)MediaController.releaseFuture(future);
-        future=null;browser=null;super.onStop();
+        active=false;connectionGeneration++;
+        handler.removeCallbacks(clock);handler.removeCallbacks(countClock);
+        disconnectPlayer();
+        super.onStop();
     }
     @Override public void onDestroy(){images.shutdownNow();countNetwork.shutdownNow();super.onDestroy();}
 }
