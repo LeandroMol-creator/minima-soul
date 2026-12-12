@@ -322,12 +322,16 @@ public class MainActivity extends Activity {
         lyricText=info==null?"":info.getString("lyrics","");
         lyrics.setEnabled(!lyricText.trim().isEmpty());
         if(!shownId.equals(item.mediaId)){shownId=item.mediaId;renderList();}
-        Uri uri=m.artworkUri;String key=uri==null?"":uri.toString();
+        Uri uri=m.artworkUri;
+        String display=info==null?"":info.getString("display_path","");
+        if(display.isEmpty()||display.equals("null"))display=info==null?"":info.getString("cover_path","");
+        final String displayPath=display;
+        String key=displayPath.isEmpty()||displayPath.equals("null")?(uri==null?"":uri.toString()):"cover:"+displayPath;
         if(!key.equals(artKey)){
             artKey=key;cover.setImageDrawable(null);cover.setVisibility(View.INVISIBLE);
             if(!key.isEmpty())images.execute(()->{
                 Bitmap bitmap=null;
-                try{URLConnection c=new URL(key).openConnection();c.setConnectTimeout(10000);c.setReadTimeout(10000);
+                try{String source=key.startsWith("cover:")?Catalog.asset(displayPath):key;URLConnection c=new URL(source).openConnection();c.setConnectTimeout(10000);c.setReadTimeout(10000);
                     try(InputStream in=c.getInputStream()){bitmap=BitmapFactory.decodeStream(in);}}
                 catch(Exception ignored){}
                 final Bitmap ready=bitmap;
