@@ -1,0 +1,17 @@
+alter table public.artists add column links text[] not null default '{}';
+alter table public.site_admins add column user_id uuid unique references auth.users(id) on delete cascade;
+revoke all on table public.site_admins from anon, authenticated;
+grant select(user_id) on public.site_admins to authenticated;
+create policy administrator_self on public.site_admins for select to authenticated using (user_id = (select auth.uid()));
+grant select,insert,update on public.artists to authenticated;
+create policy artists_admin_read on public.artists for select to authenticated using (exists(select user_id from public.site_admins where user_id=(select auth.uid())));
+create policy artists_admin_create on public.artists for insert to authenticated with check (exists(select user_id from public.site_admins where user_id=(select auth.uid())));
+create policy artists_admin_edit on public.artists for update to authenticated using (exists(select user_id from public.site_admins where user_id=(select auth.uid()))) with check (exists(select user_id from public.site_admins where user_id=(select auth.uid())));
+grant select,insert,update on public.albums to authenticated;
+create policy albums_admin_read on public.albums for select to authenticated using (exists(select user_id from public.site_admins where user_id=(select auth.uid())));
+create policy albums_admin_create on public.albums for insert to authenticated with check (exists(select user_id from public.site_admins where user_id=(select auth.uid())));
+create policy albums_admin_edit on public.albums for update to authenticated using (exists(select user_id from public.site_admins where user_id=(select auth.uid()))) with check (exists(select user_id from public.site_admins where user_id=(select auth.uid())));
+grant select,insert,update on public.tracks to authenticated;
+create policy tracks_admin_read on public.tracks for select to authenticated using (exists(select user_id from public.site_admins where user_id=(select auth.uid())));
+create policy tracks_admin_create on public.tracks for insert to authenticated with check (exists(select user_id from public.site_admins where user_id=(select auth.uid())));
+create policy tracks_admin_edit on public.tracks for update to authenticated using (exists(select user_id from public.site_admins where user_id=(select auth.uid()))) with check (exists(select user_id from public.site_admins where user_id=(select auth.uid())));

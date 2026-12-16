@@ -1,0 +1,44 @@
+import vm from 'node:vm';
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+const el={},tables={artists:[],albums:[],tracks:[]},writes=[];
+const ui=()=>({value:"",children:[],elements:{picture:{},album_id:{},password:{}},append(){},replaceChildren(){},scrollIntoView(){},showModal(){},close(){},style:{}});
+const ctx={document:{getElementById:id=>el[id]??=ui(),createElement:ui},window:{},confirm:()=>true,URL,FormData:class extends Map{constructor(t){super(Object.entries(t))}get(k){return super.get(k)??""}},fetch:async(url,opts)=>{
+ const path=new URL(url,"https://example.org").pathname;
+ const reply=data=>Response.json(data);
+ if(path.startsWith("/auth/"))return reply({access_token:"test"});
+ if(path.endsWith("site_admins"))return reply([{user_id:"abc"}]);
+ if(path==="/admin/upload"){writes.push(opts.body);return reply({path:writes.length+(writes.length===1?".mp3":".webp")})}
+ const rows=tables[path.split("/").pop()];
+ if(opts.method==="POST")rows.push({...JSON.parse(opts.body),id:"abc"});
+ if(opts.method==="PATCH")Object.assign(rows[0],JSON.parse(opts.body));
+ return reply(rows);
+},createImageBitmap:async()=>({close(){}})};
+vm.createContext(ctx);
+const run=s=>vm.runInContext(s,ctx);
+run(fs.readFileSync(new URL('./app.js',import.meta.url),'utf8'));
+run("duration=async()=>60;resize=async(b,size)=>size");
+const submit=async(id,target)=>{el[id].onsubmit({preventDefault(){},target});await new Promise(resolve=>setImmediate(resolve))};
+await submit("auth",{email:"test",password:{},elements:el.edit.elements});
+assert.equal(el.desk.hidden,false);
+const save=async row=>{
+ await submit("edit",row);
+ assert(run("staged"),el.note.textContent);
+ el.apply.onclick();await new Promise(resolve=>setImmediate(resolve));
+ assert.match(el.note.textContent,/salvo/);
+};
+await save({name:'Minima Soul',published:true,picture:{size:0}});
+run('openKind("albums")');
+await save({title:'Album',release_type:'album',artist_id:'abc',published:true,picture:{size:0}});
+run('openKind("tracks")');
+const track={title:'Rain',album_id:'abc',track_number:'1',position:'0',audio:{size:800,name:'test.mp3'},picture:{size:600,type:'image/jpeg',name:'test.jpg'}};
+await save(track);
+assert.deepEqual(writes.slice(1),[1600,128,800]);
+assert.equal(tables.tracks[0].published,false);
+await save({...track,title:'Rain edit',audio:{size:0},picture:{size:0},published:true});
+assert.equal(tables.tracks[0].title,'Rain edit');
+assert.equal(writes.length,4);
+run('form({})');
+await submit('edit',track);
+assert.match(el.note.textContent,/número da faixa/);
+console.log('catalog mock tests passed');
