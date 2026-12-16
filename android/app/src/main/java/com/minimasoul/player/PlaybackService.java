@@ -66,7 +66,7 @@ public class PlaybackService extends MediaLibraryService {
     private DataSource.Factory audioSources(){
         DefaultHttpDataSource.Factory http=new DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(10000).setReadTimeoutMs(15000)
-            .setUserAgent("MinimaSoul/1.0");
+            .setUserAgent("MinimaSoul/1.1.0-dev");
         Map<Uri,Uri> stableUris=new ConcurrentHashMap<>();
         ResolvingDataSource.Factory upstream=new ResolvingDataSource.Factory(http,new ResolvingDataSource.Resolver(){
             @Override public DataSpec resolveDataSpec(DataSpec spec) throws IOException {
@@ -118,7 +118,7 @@ public class PlaybackService extends MediaLibraryService {
         player.setAudioAttributes(new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),true);
         player.setHandleAudioBecomingNoisy(true);
         tracker=new PlayTracker(player);
-        tracker.start();
+        // DEV is read-only until the play RPCs are enabled.
         PendingIntent pi=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         session=new MediaLibrarySession.Builder(this,player,new MediaLibrarySession.Callback(){
             @Override public ListenableFuture<LibraryResult<MediaItem>> onGetLibraryRoot(MediaLibrarySession s,MediaSession.ControllerInfo c,LibraryParams p){return Futures.immediateFuture(LibraryResult.ofItem(folder(localBrowser(c)?"root":"car-root","Minima Soul"),p));}

@@ -3,10 +3,8 @@ package com.minimasoul.player;
 import android.net.Uri;
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.os.SystemClock;
 import android.util.Log;
 import androidx.media3.common.MimeTypes;
-import java.util.concurrent.*;
 import android.os.Bundle;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
@@ -17,8 +15,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 final class Catalog {
-    private static final String BASE="https://tzgnmhrdbrygmmiubiso.supabase.co";
-    private static final String KEY="sb_publishable_9uBjHNYGZGDgBn6DZF0qfw_9ARzelUh";
+    private static final String BASE="https://tjfsmxzygsuulqcrbrwf.supabase.co";
+    private static final String KEY="sb_publishable_JPScwkurMEBYHUKFMgkUWw_huDL9q_s";
     static String request(String path, JSONObject body) throws Exception {
         return request(path,body,15000);
     }
@@ -32,23 +30,12 @@ final class Catalog {
             try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)out.write(b,0,n);return out.toString("UTF-8");}
         } finally {c.disconnect();}
     }
-    private static final class SignedLink {
-        final String url;final long until;
-        SignedLink(String url){this.url=url;until=SystemClock.elapsedRealtime()+90*60*1000L;}
-    }
-    private static final Map<String,SignedLink> links=new ConcurrentHashMap<>();
-    static String asset(String path) throws Exception {
-        if(path==null||path.isEmpty()||path.equals("null"))return null;
-        if(path.startsWith("local:assets/"))return "https://leandromol-creator.github.io/minima-soul/"+path.substring(6);
-        SignedLink cached=links.get(path);
-        if(cached!=null&&cached.until>SystemClock.elapsedRealtime())return cached.url;
-        StringBuilder p=new StringBuilder();
-        for(String part:path.split("/")){if(p.length()>0)p.append('/');p.append(Uri.encode(part));}
-        JSONObject response=new JSONObject(request("/storage/v1/object/sign/music/"+p,new JSONObject().put("expiresIn",7200),6000));
-        String relative=response.optString("signedURL",response.optString("signedUrl"));
-        if(relative.isEmpty())throw new IOException("Missing signed URL");
-        String url=BASE+"/storage/v1"+relative;
-        links.put(path,new SignedLink(url));return url;
+    private static final String MEDIA = "https://minima-soul-dev-media.minimasoul-music.workers.dev/";
+    static String asset(String path) throws IOException {
+        if (path == null || path.isEmpty() || "null".equals(path)) return null;
+        if (!path.matches("(?i)[a-z0-9_-]+\\.(mp3|webp|png|jpe?g)"))
+            throw new IOException("Invalid media filename");
+        return MEDIA + path;
     }
     // Store only catalog metadata, privately on the phone. The network remains
     // authoritative; a recent snapshot avoids repeated requests and a bounded
@@ -60,7 +47,7 @@ final class Catalog {
         if(saved!=null&&age>=0&&age<5*60*1000L)raw=saved;
         if(raw==null){
             try{
-                raw=request("/rest/v1/tracks?select=*&published=eq.true&order=position.asc,created_at.asc",null,6000);
+                raw=request("/rest/v1/tracks?select=id,title,subtitle,lyrics,duration,audio_path,cover_path,cover_thumb_path,cover_display_path&published=eq.true&media_ready=eq.true&order=position.asc,created_at.asc",null,6000);
                 new JSONArray(raw);
                 prefs.edit().putString("tracks",raw).putLong("saved_at",System.currentTimeMillis()).apply();
             }catch(Exception e){
@@ -89,7 +76,7 @@ final class Catalog {
             if(artwork!=null)m.setArtworkUri(artwork);
             String audio=t.getString("audio_path");
             // A stable URI is used as the cache key. The actual HTTPS URL is
-            // requested only when a network read is required.
+            // resolved only when a network read is required.
             items.add(new MediaItem.Builder().setMediaId(t.getString("id")).setMediaMetadata(m.build())
                 .setUri(trackUri(audio)).setMimeType(MimeTypes.AUDIO_MPEG).build());
         }
