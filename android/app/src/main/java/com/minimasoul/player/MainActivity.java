@@ -105,6 +105,7 @@ public class MainActivity extends Activity {
     }
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        if(b==null)pendingLink=getIntent().getData();
         LinearLayout shell=new LinearLayout(this);shell.setOrientation(1);shell.setBackgroundColor(BG);
         shell.setOnApplyWindowInsetsListener((v,insets)->{
             v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),
@@ -123,6 +124,17 @@ public class MainActivity extends Activity {
         TextView credit=text("MÚSICA INDEPENDENTE",10,MUTED);
         credit.setLetterSpacing(.12f);credit.setGravity(Gravity.CENTER);base.addView(credit);
         gap(base,18);line(base);gap(base,18);
+        LinearLayout root=base;
+        back=button("‹  Minha biblioteca",false);
+        back.setOnClickListener(v->goBack());
+        root.addView(back);
+        mini=button("",false);
+        mini.setOnClickListener(v->screen(2));
+        root.addView(mini);
+        home=new LinearLayout(this);home.setOrientation(1);root.addView(home);
+        playerPanel=new LinearLayout(this);playerPanel.setOrientation(1);root.addView(playerPanel);
+        base=playerPanel;
+        gap(base,12);
         FrameLayout artwork=new FrameLayout(this);artwork.setBackground(shape(PANEL,LINE,4));
         int size=Math.min(dp(300),Math.max(dp(160),getResources().getDisplayMetrics().widthPixels-dp(72)));
         LinearLayout.LayoutParams a=new LinearLayout.LayoutParams(size,size);a.gravity=Gravity.CENTER_HORIZONTAL;
@@ -159,7 +171,7 @@ public class MainActivity extends Activity {
         base.addView(controls);
         setupLibrary(base);
         previous.setOnClickListener(v->{if(browser!=null&&browser.hasPreviousMediaItem())browser.seekToPreviousMediaItem();});
-        next.setOnClickListener(v->{if(browser!=null&&browser.hasNextMediaItem())browser.seekToNextMediaItem();});
+        next.setOnClickListener(v->advance());
         play.setOnClickListener(v->{if(browser==null)return;if(browser.getMediaItemCount()==0){List<MediaItem> view=library.filter(tracks,scope);if(!view.isEmpty())select(view.get(0));}
             else if(browser.getPlayWhenReady()&&browser.getPlaybackState()!=Player.STATE_ENDED)browser.pause();
             else{if(browser.getPlaybackState()==Player.STATE_ENDED)browser.seekTo(0);browser.prepare();browser.play();}});
@@ -168,9 +180,23 @@ public class MainActivity extends Activity {
         lyrics.setOnClickListener(v->new AlertDialog.Builder(this).setTitle(now.getText()).setMessage(lyricText).setPositiveButton("Fechar",null).show());
         status=text("Carregando músicas…",12,MUTED);status.setGravity(Gravity.CENTER);base.addView(status);
         gap(base,20);line(base);gap(base,16);
-        navigation(base);
+        ImageView mark=new ImageView(this);
+        mark.setImageResource(R.drawable.ic_logo);
+        LinearLayout.LayoutParams markSize=new LinearLayout.LayoutParams(dp(90),dp(90));
+        markSize.gravity=Gravity.CENTER_HORIZONTAL;
+        home.addView(mark,markSize);
+        navigation(home);
+        examples=button("Simular outros artistas e álbuns",false);
+        examples.setTextSize(12);
+        examples.setOnClickListener(v->toggleDemo());
+        gap(home,28);
+        home.addView(examples);
+        results=new LinearLayout(this);results.setOrientation(1);root.addView(results);
+        base=results;
+        gap(base,16);
         section=text("Lista de músicas",24,PAPER);section.setTypeface(Typeface.SERIF);base.addView(section);
         gap(base,8);list=new LinearLayout(this);list.setOrientation(1);base.addView(list);
+        base=root;
         gap(base,20);TextView footer=text("Minima Soul · Criado por Leandro Mol",12,MUTED);footer.setGravity(Gravity.CENTER);base.addView(footer);
         gap(base,8);
         TextView privacy=text("Política de privacidade",13,MUTED);
@@ -188,7 +214,9 @@ public class MainActivity extends Activity {
         });
         base.addView(privacy);
         createLoadingScreen(content);
-        setContentView(shell);refreshPlayer();
+        setContentView(shell);screen(0);refreshPlayer();
+        if(android.os.Build.VERSION.SDK_INT>=33)
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0,this::goBack);
     }
     private void createLoadingScreen(FrameLayout content){
         loadingScreen=new LinearLayout(this);
@@ -275,6 +303,60 @@ public class MainActivity extends Activity {
         if(ms==C.TIME_UNSET||ms<0)return "0:00";long s=ms/1000;
         return String.format(Locale.ROOT,"%d:%02d",s/60,s%60);
     }
+    private LinearLayout home,playerPanel,results;
+    private Button mini,back,examples;
+    private int page=0;
+    private boolean demo=false;
+    private final List<MediaItem> originals=new ArrayList<>();
+    private void screen(int target){
+        page=target;
+        home.setVisibility(page==0?View.VISIBLE:View.GONE);
+        results.setVisibility(page==1?View.VISIBLE:View.GONE);
+        playerPanel.setVisibility(page==2?View.VISIBLE:View.GONE);
+        back.setVisibility(page==0?View.GONE:View.VISIBLE);
+        back.setText(page==2?"‹  "+heading:"‹  Minha biblioteca");
+        updateMini();
+        playerScreen.post(()->playerScreen.scrollTo(0,0));
+    }
+    private void updateMini(){
+        mini.setVisibility(page!=2&&!shownId.isEmpty()?View.VISIBLE:View.GONE);
+        mini.setText("♫  "+now.getText()+"   ›");
+    }
+    private void goBack(){
+        if(page==0)finish();
+        else screen(page-1);
+    }
+    @Override public void onBackPressed(){goBack();}
+    private void rebuild(){
+        tracks.clear();
+        for(int i=0;i<originals.size();i++){
+            MediaItem m=originals.get(i);
+            if(demo && i%3!=0){
+                Bundle info=new Bundle(m.mediaMetadata.extras);
+                info.putString("artist","demo"+i%3);
+                info.putString("album","demo"+i%3);
+                m=m.buildUpon().setMediaMetadata(m.mediaMetadata.buildUpon().setExtras(info)
+                    .setArtist(i%3==1?"Artista teste A":"Artista teste B")
+                    .setAlbumTitle(i%3==1?"Céu de cobre":"Jardim noturno").build()).build();
+            }
+            tracks.add(m);
+        }
+        examples.setText(demo?"Encerrar simulação":"Simular outros artistas e álbuns");
+        renderList();
+    }
+    private void toggleDemo(){
+        demo=!demo;
+        scope="songs";heading="Músicas";
+        rebuild();
+        notifyUser(demo?"Simulação local. O áudio e os créditos reais foram mantidos.":"Catálogo original restaurado");
+    }
+    private void advance(){
+        if(browser==null)return;
+        if(browser.hasNextMediaItem()){browser.seekToNextMediaItem();return;}
+        int count=browser.getMediaItemCount();
+        if(!browser.getShuffleModeEnabled()||count<2)return;
+        browser.sendCustomCommand(new androidx.media3.session.SessionCommand("ms.reshuffle",Bundle.EMPTY),Bundle.EMPTY);
+    }
     private MusicLibrary library;
     private String scope="songs", heading="Músicas";
     private Button favorite, random, repeat;
@@ -315,15 +397,16 @@ public class MainActivity extends Activity {
         gap(base,12);
         TextView title=text("Minha biblioteca",26,PAPER);
         title.setTypeface(Typeface.SERIF);
-        base.addView(title);
+        title.setGravity(Gravity.CENTER);base.addView(title);gap(base,16);
         LinearLayout first=bar(base);
         action(first,"Músicas",()->browse("songs","Músicas"));
-        action(first,"Artistas",()->chooseGroup("artist","Artistas"));
-        action(first,"Álbuns",()->chooseGroup("album","Álbuns"));
+        LinearLayout artists=bar(base);
+        action(artists,"Artistas",()->chooseGroup("artist","Artistas"));
+        action(artists,"Álbuns",()->chooseGroup("album","Álbuns"));
         LinearLayout second=bar(base);
         action(second,"Favoritos",()->browse("favorites","Favoritos"));
         action(second,"Playlists",()->choosePlaylist(null));
-        action(second,"Buscar",()->input("Buscar música, artista ou álbum",q->browse("search:"+q,"Busca · "+q)));
+        action(bar(base),"Buscar",()->input("Buscar música, artista ou álbum",q->browse("search:"+q,"Busca · "+q)));
     }
     private void input(String title,java.util.function.Consumer<String> accept){
         android.widget.EditText field=new android.widget.EditText(this);
@@ -336,7 +419,7 @@ public class MainActivity extends Activity {
             }).show();
     }
     private void browse(String key,String label){
-        scope=key;heading=label;renderList();
+        scope=key;heading=label;renderList();screen(1);
     }
     private void chooseGroup(String type,String title){
         Map<String,String> groups=library.groups(type,tracks);
@@ -372,8 +455,59 @@ public class MainActivity extends Activity {
                 }
             }).show();
     }
+    private static final String SHARE_HOST="minima-soul-dev-media.minimasoul-music.workers.dev";
+    private Uri pendingLink;
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);
+        setIntent(intent);
+        pendingLink=intent.getData();
+        if(catalogReady&&browser!=null)openShared();
+    }
+    private void openShared(){
+        Uri link=pendingLink;
+        pendingLink=null;
+        if(link==null)return;
+        List<String> parts=link.getPathSegments();
+        boolean web="https".equals(link.getScheme())&&SHARE_HOST.equals(link.getHost());
+        boolean custom="minimasouldev".equals(link.getScheme())&&"open".equals(link.getHost());
+        if(!(web||custom)||parts.size()!=3||!"s".equals(parts.get(0)))return;
+        String type=parts.get(1),id=parts.get(2);
+        if(!id.matches("[0-9a-fA-F-]{36}"))return;
+        if(demo)toggleDemo();
+        if(type.equals("track")){
+            for(int i=0;i<tracks.size();i++)if(tracks.get(i).mediaId.equals(id)){
+                scope="songs";heading="Músicas";
+                browser.pause();browser.setMediaItems(tracks,i,0);browser.prepare();
+                showTrack(tracks.get(i));screen(2);return;
+            }
+        }else if(type.equals("artist")||type.equals("album")){
+            String key=type+":"+id;
+            String label=library.groups(type,tracks).get(key);
+            if(label!=null){browse(key,label);return;}
+        }
+        notifyUser("Este item não está disponível no catálogo atual.");
+    }
+    private void sendShare(String title,String route,String fallback){
+        String url="https://"+SHARE_HOST+"/s/"+route;
+        images.execute(()->{
+            java.net.HttpURLConnection connection=null;
+            boolean ready=false;
+            try{
+                connection=(java.net.HttpURLConnection)new URL(url).openConnection();
+                connection.setRequestMethod("HEAD");
+                connection.setConnectTimeout(4000);connection.setReadTimeout(5000);
+                ready=connection.getResponseCode()==200&&"1".equals(connection.getHeaderField("X-Minima-Share"));
+            }catch(Exception ignored){}
+            finally{if(connection!=null)connection.disconnect();}
+            String text=ready?title+"\n"+url:fallback;
+            runOnUiThread(()->{
+                if(active&&!isFinishing()&&!isDestroyed())startActivity(Intent.createChooser(
+                    new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,text),"Compartilhar"));
+            });
+        });
+    }
     private void share(){
-        for(MediaItem item:tracks)if(item.mediaId.equals(shownId)){
+        for(MediaItem item:originals)if(item.mediaId.equals(shownId)){
             MediaMetadata m=item.mediaMetadata;
             new AlertDialog.Builder(this).setTitle("Compartilhar").setItems(
                 new String[]{"Música · "+m.title,"Álbum · "+m.albumTitle,"Artista · "+m.artist},
@@ -384,14 +518,14 @@ public class MainActivity extends Activity {
                         try{message.append("\n").append(Catalog.asset(m.extras.getString("audio_path")));}
                         catch(Exception e){notifyUser("Link indisponível");return;}
                     }else{
-                        for(MediaItem t:library.filter(tracks,MusicLibrary.key(item,i==1?"album":"artist"))){
+                        for(MediaItem t:library.filter(originals,MusicLibrary.key(item,i==1?"album":"artist"))){
                             message.append("\n\n").append(t.mediaMetadata.title);
                             try{message.append("\n").append(Catalog.asset(t.mediaMetadata.extras.getString("audio_path")));}
                             catch(Exception ignored){}
                         }
                     }
-                    startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain")
-                        .putExtra(Intent.EXTRA_TEXT,message.toString()),"Compartilhar"));
+                    String route=i==0?"track/"+item.mediaId:i==1?"album/"+m.extras.getString("album"):"artist/"+m.extras.getString("artist");
+                    sendShare(title,route,message.toString());
                 }).show();
             return;
         }
@@ -401,7 +535,7 @@ public class MainActivity extends Activity {
         List<MediaItem> queue=library.filter(tracks,scope);
         int index=queue.indexOf(item);
         if(index<0)return;
-        status.setText("Carregando faixa…");showTrack(item);
+        screen(2);status.setText("Carregando faixa…");showTrack(item);
         browser.setMediaItems(queue,index,0);
         browser.prepare();browser.play();
     }
@@ -409,6 +543,21 @@ public class MainActivity extends Activity {
         list.removeAllViews();
         favorite.setText(library.contains("favorites",shownId)?"♥ Favorita":"♡ Favoritar");
         List<MediaItem> visible=library.filter(tracks,scope);
+        if(!demo&&!visible.isEmpty()&&(scope.startsWith("album:")||scope.startsWith("artist:"))){
+            boolean album=scope.startsWith("album:");
+            Button send=button(album?"Compartilhar álbum":"Compartilhar artista",false);
+            String route=scope.replace(':','/'),label=heading;
+            send.setOnClickListener(v->{
+                StringBuilder fallback=new StringBuilder(label);
+                for(MediaItem track:visible){
+                    try{fallback.append("\n").append(track.mediaMetadata.title).append("  ")
+                        .append(Catalog.asset(track.mediaMetadata.extras.getString("audio_path")));}
+                    catch(Exception ignored){}
+                }
+                sendShare(label,route,fallback.toString());
+            });
+            list.addView(send);
+        }
         if(scope.startsWith("list:")){
             Button delete=button("Excluir playlist",false);
             String target=scope;
@@ -440,7 +589,7 @@ public class MainActivity extends Activity {
             row.setOnLongClickListener(v->{choosePlaylist(item.mediaId);return true;});
             row.setOnClickListener(v->select(item));list.addView(row);line(list);
         }
-        section.setText(heading+" · "+visible.size());
+        section.setText((demo?"Teste · ":"")+heading+" · "+visible.size());
     }
     private void refreshCounts(){
         if(countsPending||!active)return;
@@ -474,7 +623,7 @@ public class MainActivity extends Activity {
         subtitle.setText(sub);subtitle.setVisibility(sub.isEmpty()?View.GONE:View.VISIBLE);
         lyricText=info==null?"":info.getString("lyrics","");
         lyrics.setEnabled(!lyricText.trim().isEmpty());
-        if(!shownId.equals(item.mediaId)){shownId=item.mediaId;renderList();}
+        if(!shownId.equals(item.mediaId)){shownId=item.mediaId;renderList();updateMini();}
         Uri uri=m.artworkUri;
         String display=info==null?"":info.getString("display_path","");
         if(display.isEmpty()||display.equals("null"))display=info==null?"":info.getString("cover_path","");
@@ -496,10 +645,10 @@ public class MainActivity extends Activity {
         if(browser==null){play.setEnabled(false);previous.setEnabled(false);next.setEnabled(false);return;}
         MediaItem item=browser.getCurrentMediaItem();if(item!=null)showTrack(item);
         random.setText(browser.getShuffleModeEnabled()?"Aleatório ✓":"Aleatório");
-        repeat.setText(browser.getRepeatMode()==Player.REPEAT_MODE_ONE?"Repetir uma":browser.getRepeatMode()==Player.REPEAT_MODE_ALL?"Repetir todas":"Repetir");
+        repeat.setText(browser.getRepeatMode()==Player.REPEAT_MODE_ONE?"✓ Uma faixa":browser.getRepeatMode()==Player.REPEAT_MODE_ALL?"✓ Todas":"Repetir");
         boolean playing=browser.getPlayWhenReady()&&browser.getPlaybackState()!=Player.STATE_ENDED;
         play.setEnabled(item!=null||!tracks.isEmpty());play.setText(playing?"Ⅱ":"▶");play.setContentDescription(playing?"Pausar":"Reproduzir");
-        previous.setEnabled(browser.hasPreviousMediaItem());next.setEnabled(browser.hasNextMediaItem());
+        previous.setEnabled(browser.hasPreviousMediaItem());next.setEnabled(browser.hasNextMediaItem()||(browser.getShuffleModeEnabled()&&browser.getMediaItemCount()>1));
         if(item!=null&&browser.getPlayerError()==null)status.setText(browser.getPlaybackState()==Player.STATE_BUFFERING?"Carregando áudio…":browser.isPlaying()?"Em escuta":browser.getPlaybackState()==Player.STATE_ENDED?"Fim da lista":"");
         updateProgress();
     }
@@ -546,13 +695,14 @@ public class MainActivity extends Activity {
             try{
                 List<MediaItem> data=result.get().value;
                 if(data==null)throw new Exception();
-                tracks.clear();tracks.addAll(data);renderList();
+                originals.clear();originals.addAll(data);rebuild();
                 MediaItem item=current.getCurrentMediaItem();
-                if(item!=null)showTrack(item);else if(!tracks.isEmpty())showTrack(tracks.get(0));
+                if(item!=null)showTrack(item);
                 status.setText(tracks.isEmpty()?"Novas músicas em breve.":"");
                 refreshPlayer();
                 cancelLoadingTimeout();
                 catalogReady=true;
+                openShared();
                 revealPlayer();
             }catch(Exception e){
                 loadingFailed(generation,"Não foi possível carregar as músicas. Verifique sua conexão.");

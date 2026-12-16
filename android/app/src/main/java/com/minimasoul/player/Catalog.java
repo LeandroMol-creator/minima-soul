@@ -41,13 +41,13 @@ final class Catalog {
     // authoritative; a recent snapshot avoids repeated requests and a bounded
     // stale snapshot is available during temporary outages.
     static List<MediaItem> loadTitles(Context context) throws Exception {
-        SharedPreferences prefs=context.getSharedPreferences("ms_catalog_v3",Context.MODE_PRIVATE);
+        SharedPreferences prefs=context.getSharedPreferences("ms_catalog_v4",Context.MODE_PRIVATE);
         long age=System.currentTimeMillis()-prefs.getLong("saved_at",0);
         String saved=prefs.getString("tracks",null),raw=null;
         if(saved!=null&&age>=0&&age<5*60*1000L)raw=saved;
         if(raw==null){
             try{
-                raw=request("/rest/v1/tracks?select=id,published,media_ready,album_id,albums(title,artist_id,artists(name)),title,subtitle,lyrics,duration,audio_path,cover_path,cover_thumb_path,cover_display_path&published=eq.true&media_ready=eq.true&order=position.asc,created_at.asc,id.asc",null,6000);
+                raw=request("/rest/v1/tracks?select=id,published,media_ready,album_id,albums(title,cover_path,artist_id,artists(name,image_path)),title,subtitle,lyrics,duration,audio_path,cover_path,cover_thumb_path,cover_display_path&published=eq.true&media_ready=eq.true&order=position.asc,created_at.asc,id.asc",null,6000);
                 new JSONArray(raw);
                 prefs.edit().putString("tracks",raw).putLong("saved_at",System.currentTimeMillis()).apply();
             }catch(Exception e){
@@ -79,6 +79,8 @@ final class Catalog {
             String display=firstPath(info.getString("display_path"),info.getString("cover_path"),thumb);
             info.putString("thumb_path",thumb);
             info.putString("display_path",display);
+            info.putString("album_art",firstPath(album==null?"":album.optString("cover_path",""),thumb));
+            info.putString("artist_art",firstPath(artist==null?"":artist.optString("image_path",""),thumb));
             m.setExtras(info);
             Uri artwork=ArtworkProvider.uri(context,thumb);
             if(artwork!=null)m.setArtworkUri(artwork);

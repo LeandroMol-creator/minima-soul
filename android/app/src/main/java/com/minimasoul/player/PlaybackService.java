@@ -37,6 +37,20 @@ import java.util.concurrent.Executors;
 public class PlaybackService extends MediaLibraryService {
     private ExoPlayer player;
     private MusicLibrary library;
+    private final SessionCommand again=new SessionCommand("ms.reshuffle",Bundle.EMPTY);
+    private void reshuffle(boolean advance){
+        int n=player.getMediaItemCount(),index=player.getCurrentMediaItemIndex();
+        if(n<2||index<0||index>=n||!player.getShuffleModeEnabled())return;
+        List<Integer> order=new ArrayList<>();
+        for(int i=0;i<n;i++)if(i!=index)order.add(i);
+        Collections.shuffle(order);
+        if(advance)order.add(new Random().nextInt(n-1)+1,index);
+        else order.add(0,index);
+        int[] values=new int[n];
+        for(int i=0;i<n;i++)values[i]=order.get(i);
+        player.setShuffleOrder(new androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(values,new Random().nextLong()));
+        if(advance){player.seekTo(values[0],0);player.prepare();player.play();}
+    }
     private final SessionCommand mix=new SessionCommand("ms.shuffle",Bundle.EMPTY);
     private final SessionCommand loop=new SessionCommand("ms.repeat",Bundle.EMPTY);
     private List<CommandButton> modes(){
@@ -52,7 +66,7 @@ public class PlaybackService extends MediaLibraryService {
         if(parent.equals("artist")||parent.equals("album")||parent.equals("playlists")){
             List<MediaItem> folders=new ArrayList<>();
             for(Map.Entry<String,String> entry:library.groups(parent,all).entrySet())
-                folders.add(folder(entry.getKey(),entry.getValue()));
+                folders.add(groupFolder(entry.getKey(),entry.getValue(),all));
             return folders;
         }
         List<MediaItem> filtered=library.filter(all,parent);
@@ -65,7 +79,7 @@ public class PlaybackService extends MediaLibraryService {
     private MediaLibrarySession session;
     private PlayTracker tracker;
     private final ListeningExecutorService io=MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor());
-    private List<MediaItem> catalog=Collections.emptyList();
+    private volatile List<MediaItem> catalog=Collections.emptyList();
     private long loadedAt=-1;
     private SimpleCache audioCache;
     private final ExecutorService artworkPrefetch=Executors.newFixedThreadPool(3);
@@ -123,10 +137,29 @@ public class PlaybackService extends MediaLibraryService {
             return upstream;
         }
     }
+    private MediaItem groupFolder(String id,String title,List<MediaItem> all){
+        MediaItem result=folder(id,title);
+        String type=id.startsWith("artist:")?"artist":id.startsWith("album:")?"album":null;
+        if(type==null)return result;
+        for(MediaItem m:all)if(id.equals(MusicLibrary.key(m,type))){
+            Uri art=ArtworkProvider.uri(this,m.mediaMetadata.extras.getString(type+"_art"));
+            if(art!=null)return result.buildUpon().setMediaMetadata(result.mediaMetadata.buildUpon().setArtworkUri(art).build()).build();
+        }
+        return result;
+    }
     private MediaItem folder(String id,String title){
-        return new MediaItem.Builder().setMediaId(id)
-            .setMediaMetadata(new MediaMetadata.Builder().setTitle(title)
-                .setIsBrowsable(true).setIsPlayable(false).build()).build();
+        MediaMetadata.Builder meta=new MediaMetadata.Builder().setTitle(title)
+            .setIsBrowsable(true).setIsPlayable(false);
+        if(id.equals("artist")||id.equals("album")){
+            List<MediaItem> cached=catalog;
+            Uri icon=Uri.parse("android.resource://"+getPackageName()+"/"+R.drawable.ic_logo);
+            if(!cached.isEmpty()){
+                String path=cached.get(0).mediaMetadata.extras.getString(id+"_art","");
+                if(!path.isEmpty())icon=ArtworkProvider.uri(this,path);
+            }
+            meta.setArtworkUri(icon);
+        }
+        return new MediaItem.Builder().setMediaId(id).setMediaMetadata(meta.build()).build();
     }
     private boolean localBrowser(MediaSession.ControllerInfo c){
         return getPackageName().equals(c.getPackageName());
@@ -151,11 +184,12 @@ public class PlaybackService extends MediaLibraryService {
             @Override public MediaSession.ConnectionResult onConnect(MediaSession s,MediaSession.ControllerInfo controller){
                 return new MediaSession.ConnectionResult.AcceptedResultBuilder(s)
                     .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
-                        .buildUpon().add(mix).add(loop).build())
+                        .buildUpon().add(mix).add(loop).add(again).build())
                     .setMediaButtonPreferences(modes()).build();
             }
             @Override public ListenableFuture<SessionResult> onCustomCommand(MediaSession s,MediaSession.ControllerInfo c,SessionCommand cmd,Bundle args){
-                if(cmd.equals(mix))player.setShuffleModeEnabled(!player.getShuffleModeEnabled());
+                if(cmd.equals(again))reshuffle(true);
+                else if(cmd.equals(mix))player.setShuffleModeEnabled(!player.getShuffleModeEnabled());
                 else if(cmd.equals(loop))player.setRepeatMode((player.getRepeatMode()+1)%3);
                 else return Futures.immediateFuture(new SessionResult(SessionError.ERROR_BAD_VALUE));
                 return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
@@ -191,7 +225,7 @@ public class PlaybackService extends MediaLibraryService {
                     for(MediaItem item:children(parent,all))if(item.mediaId.equals(id))return LibraryResult.ofItem(item,null);
                     for(String type:new String[]{"artist","album","playlists"}){
                         String name=library.groups(type,all).get(id);
-                        if(name!=null)return LibraryResult.ofItem(folder(id,name),null);
+                        if(name!=null)return LibraryResult.ofItem(groupFolder(id,name,all),null);
                     }
                     return LibraryResult.ofError(SessionError.ERROR_BAD_VALUE);
                 });
@@ -227,7 +261,10 @@ public class PlaybackService extends MediaLibraryService {
             }
         }).setSessionActivity(pi).build();
         player.addListener(new Player.Listener(){
-            @Override public void onShuffleModeEnabledChanged(boolean enabled){session.setMediaButtonPreferences(modes());}
+            @Override public void onShuffleModeEnabledChanged(boolean enabled){if(enabled)reshuffle(false);session.setMediaButtonPreferences(modes());}
+            @Override public void onMediaItemTransition(MediaItem item,int reason){
+                if(reason==Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED&&item!=null)reshuffle(false);
+            }
             @Override public void onRepeatModeChanged(int mode){session.setMediaButtonPreferences(modes());}
         });
     }
