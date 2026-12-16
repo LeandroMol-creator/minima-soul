@@ -118,7 +118,7 @@ public class PlaybackService extends MediaLibraryService {
         player.setAudioAttributes(new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),true);
         player.setHandleAudioBecomingNoisy(true);
         tracker=new PlayTracker(player);
-        // DEV is read-only until the play RPCs are enabled.
+        tracker.start();
         PendingIntent pi=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         session=new MediaLibrarySession.Builder(this,player,new MediaLibrarySession.Callback(){
             @Override public ListenableFuture<LibraryResult<MediaItem>> onGetLibraryRoot(MediaLibrarySession s,MediaSession.ControllerInfo c,LibraryParams p){return Futures.immediateFuture(LibraryResult.ofItem(folder(localBrowser(c)?"root":"car-root","Minima Soul"),p));}
