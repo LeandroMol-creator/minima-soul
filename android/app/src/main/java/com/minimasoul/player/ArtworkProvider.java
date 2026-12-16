@@ -31,14 +31,14 @@ public final class ArtworkProvider extends ContentProvider {
     // Only paths from the published catalog may be read. Never serve arbitrary
     // files, audio, or URLs, even when a caller constructs its own URI.
     private static boolean allowed(Context context,String path) throws Exception {
-        SharedPreferences prefs=context.getSharedPreferences("ms_catalog_v2",Context.MODE_PRIVATE);
+        SharedPreferences prefs=context.getSharedPreferences("ms_catalog_v3",Context.MODE_PRIVATE);
         long age=System.currentTimeMillis()-prefs.getLong("saved_at",0);
         if(age<0||age>24L*60*60*1000)return false;
         if(!path.matches("(?i)(local:assets/)?[a-z0-9_./ -]+\\.(webp|png|jpe?g)")||path.contains("..")||path.startsWith("/"))return false;
         JSONArray tracks=new JSONArray(prefs.getString("tracks","[]"));
         for(int i=0;i<tracks.length();i++){
             JSONObject t=tracks.getJSONObject(i);
-            if(!t.optBoolean("published",false))continue;
+            if(!t.optBoolean("published",false)||!t.optBoolean("media_ready",false))continue;
             for(String field:new String[]{"cover_path","cover_thumb_path","cover_display_path"})
                 if(path.equals(t.optString(field,"")))return true;
         }

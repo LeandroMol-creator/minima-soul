@@ -36,6 +36,32 @@ import java.util.concurrent.Executors;
 
 public class PlaybackService extends MediaLibraryService {
     private ExoPlayer player;
+    private MusicLibrary library;
+    private final SessionCommand mix=new SessionCommand("ms.shuffle",Bundle.EMPTY);
+    private final SessionCommand loop=new SessionCommand("ms.repeat",Bundle.EMPTY);
+    private List<CommandButton> modes(){
+        int mode=player.getRepeatMode();
+        return ImmutableList.of(
+            new CommandButton.Builder(player.getShuffleModeEnabled()?CommandButton.ICON_SHUFFLE_ON:CommandButton.ICON_SHUFFLE_OFF)
+                .setSessionCommand(mix).setDisplayName("Aleatório").build(),
+            new CommandButton.Builder(mode==Player.REPEAT_MODE_ONE?CommandButton.ICON_REPEAT_ONE:
+                mode==Player.REPEAT_MODE_ALL?CommandButton.ICON_REPEAT_ALL:CommandButton.ICON_REPEAT_OFF)
+                .setSessionCommand(loop).setDisplayName("Repetir").build());
+    }
+    private List<MediaItem> children(String parent,List<MediaItem> all){
+        if(parent.equals("artist")||parent.equals("album")||parent.equals("playlists")){
+            List<MediaItem> folders=new ArrayList<>();
+            for(Map.Entry<String,String> entry:library.groups(parent,all).entrySet())
+                folders.add(folder(entry.getKey(),entry.getValue()));
+            return folders;
+        }
+        List<MediaItem> filtered=library.filter(all,parent);
+        if(parent.equals("root")||parent.equals("songs"))return filtered;
+        List<MediaItem> scoped=new ArrayList<>();
+        for(MediaItem item:filtered)scoped.add(item.buildUpon()
+            .setMediaId(Uri.encode(parent)+"|"+item.mediaId).build());
+        return scoped;
+    }
     private MediaLibrarySession session;
     private PlayTracker tracker;
     private final ListeningExecutorService io=MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor());
@@ -107,6 +133,7 @@ public class PlaybackService extends MediaLibraryService {
     }
     @Override public void onCreate(){
         super.onCreate();
+        library=new MusicLibrary(this);
         DefaultLoadControl loadControl=new DefaultLoadControl.Builder()
             .setBufferDurationsMs(60000,120000,5000,10000)
             .setPrioritizeTimeOverSizeThresholds(true).build();
@@ -121,39 +148,88 @@ public class PlaybackService extends MediaLibraryService {
         tracker.start();
         PendingIntent pi=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         session=new MediaLibrarySession.Builder(this,player,new MediaLibrarySession.Callback(){
-            @Override public ListenableFuture<LibraryResult<MediaItem>> onGetLibraryRoot(MediaLibrarySession s,MediaSession.ControllerInfo c,LibraryParams p){return Futures.immediateFuture(LibraryResult.ofItem(folder(localBrowser(c)?"root":"car-root","Minima Soul"),p));}
+            @Override public MediaSession.ConnectionResult onConnect(MediaSession s,MediaSession.ControllerInfo controller){
+                return new MediaSession.ConnectionResult.AcceptedResultBuilder(s)
+                    .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                        .buildUpon().add(mix).add(loop).build())
+                    .setMediaButtonPreferences(modes()).build();
+            }
+            @Override public ListenableFuture<SessionResult> onCustomCommand(MediaSession s,MediaSession.ControllerInfo c,SessionCommand cmd,Bundle args){
+                if(cmd.equals(mix))player.setShuffleModeEnabled(!player.getShuffleModeEnabled());
+                else if(cmd.equals(loop))player.setRepeatMode((player.getRepeatMode()+1)%3);
+                else return Futures.immediateFuture(new SessionResult(SessionError.ERROR_BAD_VALUE));
+                return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
+            }
+            @Override public ListenableFuture<LibraryResult<MediaItem>> onGetLibraryRoot(MediaLibrarySession s,MediaSession.ControllerInfo c,LibraryParams p){
+                return Futures.immediateFuture(LibraryResult.ofItem(folder(localBrowser(c)?"root":"car-root","Minima Soul"),p));
+            }
             @Override public ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> onGetChildren(MediaLibrarySession s,MediaSession.ControllerInfo c,String parent,int page,int size,LibraryParams p){
-                // Car hosts require browsable root children and do not paginate.
-                if("car-root".equals(parent)){
-                    return Futures.immediateFuture(LibraryResult.ofItemList(
-                        ImmutableList.of(folder("songs","Minima Soul")),p));
-                }
-                if(!"songs".equals(parent)&&!"root".equals(parent)){
-                    return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.of(),p));
-                }
+                if("car-root".equals(parent))return Futures.immediateFuture(LibraryResult.ofItemList(
+                    ImmutableList.of(folder("songs","Músicas"),folder("artist","Artistas"),
+                        folder("album","Álbuns"),folder("library","Biblioteca")),p));
+                if("library".equals(parent))return Futures.immediateFuture(LibraryResult.ofItemList(
+                    ImmutableList.of(folder("favorites","Favoritos"),folder("playlists","Playlists")),p));
                 return io.submit(()->{
                     try{
-                        List<MediaItem> all=catalog(localBrowser(c));
-                        if("songs".equals(parent)||!localBrowser(c)){
-                            return LibraryResult.ofItemList(ImmutableList.copyOf(all),p);
-                        }
-                        long start=(long)page*size;
-                        int from=(int)Math.min(all.size(),Math.max(0,start));
-                        int to=(int)Math.min(all.size(),(long)from+size);
-                        return LibraryResult.ofItemList(ImmutableList.copyOf(all.subList(from,to)),p);
+                        List<MediaItem> items=children(parent,catalog(localBrowser(c)));
+                        int from=localBrowser(c)?(int)Math.min(items.size(),Math.max(0L,(long)page*size)):0;
+                        int to=localBrowser(c)?(int)Math.min(items.size(),(long)from+size):items.size();
+                        return LibraryResult.ofItemList(ImmutableList.copyOf(items.subList(from,to)),p);
                     }catch(Exception e){
-                        Log.w("MinimaSoul","Catalog loading failed: "+parent,e);
+                        Log.w("MinimaSoul","Catalog loading failed",e);
                         return LibraryResult.ofError(SessionError.ERROR_UNKNOWN);
                     }
                 });
             }
             @Override public ListenableFuture<LibraryResult<MediaItem>> onGetItem(MediaLibrarySession s,MediaSession.ControllerInfo c,String id){
-                return io.submit(()->{if(id.equals("root")||id.equals("car-root"))return LibraryResult.ofItem(folder(id,"Minima Soul"),null);if(id.equals("songs"))return LibraryResult.ofItem(folder(id,"Minima Soul"),null);for(MediaItem item:catalog(localBrowser(c)))if(item.mediaId.equals(id))return LibraryResult.ofItem(item,null);return LibraryResult.ofError(SessionError.ERROR_BAD_VALUE);});
+                return io.submit(()->{
+                    if(Arrays.asList("root","car-root","songs","artist","album","library","favorites","playlists").contains(id))
+                        return LibraryResult.ofItem(folder(id,"Minima Soul"),null);
+                    List<MediaItem> all=catalog(localBrowser(c));
+                    int split=id.indexOf('|');
+                    String parent=split<0?"songs":Uri.decode(id.substring(0,split));
+                    for(MediaItem item:children(parent,all))if(item.mediaId.equals(id))return LibraryResult.ofItem(item,null);
+                    for(String type:new String[]{"artist","album","playlists"}){
+                        String name=library.groups(type,all).get(id);
+                        if(name!=null)return LibraryResult.ofItem(folder(id,name),null);
+                    }
+                    return LibraryResult.ofError(SessionError.ERROR_BAD_VALUE);
+                });
             }
             @Override public ListenableFuture<MediaSession.MediaItemsWithStartPosition> onSetMediaItems(MediaSession s,MediaSession.ControllerInfo c,List<MediaItem> requested,int index,long position){
-                return io.submit(()->{List<MediaItem> all=catalog(localBrowser(c));List<MediaItem> queue=new ArrayList<>();int selected=0;String id=requested.isEmpty()?"":requested.get(Math.max(0,Math.min(index,requested.size()-1))).mediaId;for(MediaItem item:all){if(item.mediaId.equals(id))selected=queue.size();queue.add(Catalog.forPlayback(PlaybackService.this,item));}return new MediaSession.MediaItemsWithStartPosition(queue,selected,position==C.TIME_UNSET?0:position);});
+                return io.submit(()->{
+                    List<MediaItem> all=catalog(localBrowser(c));
+                    if(requested.isEmpty())return new MediaSession.MediaItemsWithStartPosition(Collections.emptyList(),C.INDEX_UNSET,C.TIME_UNSET);
+                    String id=requested.get(Math.max(0,Math.min(index,requested.size()-1))).mediaId;
+                    int split=id.indexOf('|');
+                    List<MediaItem> source=all;
+                    if(split>=0){
+                        source=library.filter(all,Uri.decode(id.substring(0,split)));
+                        id=id.substring(split+1);
+                    }else if(localBrowser(c)||requested.size()>1){
+                        Map<String,MediaItem> known=new HashMap<>();
+                        for(MediaItem m:all)known.put(m.mediaId,m);
+                        source=new ArrayList<>();
+                        for(MediaItem m:requested){
+                            MediaItem track=known.get(m.mediaId);
+                            if(track!=null)source.add(track);
+                        }
+                    }
+                    int selected=-1;
+                    List<MediaItem> queue=new ArrayList<>();
+                    for(MediaItem item:source){
+                        if(item.mediaId.equals(id))selected=queue.size();
+                        queue.add(Catalog.forPlayback(PlaybackService.this,item));
+                    }
+                    if(selected<0)throw new IllegalArgumentException("Unknown track");
+                    return new MediaSession.MediaItemsWithStartPosition(queue,selected,position==C.TIME_UNSET?0:position);
+                });
             }
         }).setSessionActivity(pi).build();
+        player.addListener(new Player.Listener(){
+            @Override public void onShuffleModeEnabledChanged(boolean enabled){session.setMediaButtonPreferences(modes());}
+            @Override public void onRepeatModeChanged(int mode){session.setMediaButtonPreferences(modes());}
+        });
     }
     @Override public MediaLibrarySession onGetSession(MediaSession.ControllerInfo info){return session;}
     @Override public void onDestroy(){tracker.close();session.release();player.release();io.shutdownNow();artworkPrefetch.shutdownNow();if(audioCache!=null)audioCache.release();super.onDestroy();}

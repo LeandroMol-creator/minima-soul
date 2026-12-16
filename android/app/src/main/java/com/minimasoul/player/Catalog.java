@@ -41,13 +41,13 @@ final class Catalog {
     // authoritative; a recent snapshot avoids repeated requests and a bounded
     // stale snapshot is available during temporary outages.
     static List<MediaItem> loadTitles(Context context) throws Exception {
-        SharedPreferences prefs=context.getSharedPreferences("ms_catalog_v2",Context.MODE_PRIVATE);
+        SharedPreferences prefs=context.getSharedPreferences("ms_catalog_v3",Context.MODE_PRIVATE);
         long age=System.currentTimeMillis()-prefs.getLong("saved_at",0);
         String saved=prefs.getString("tracks",null),raw=null;
         if(saved!=null&&age>=0&&age<5*60*1000L)raw=saved;
         if(raw==null){
             try{
-                raw=request("/rest/v1/tracks?select=id,title,subtitle,lyrics,duration,audio_path,cover_path,cover_thumb_path,cover_display_path&published=eq.true&media_ready=eq.true&order=position.asc,created_at.asc",null,6000);
+                raw=request("/rest/v1/tracks?select=id,published,media_ready,album_id,albums(title,artist_id,artists(name)),title,subtitle,lyrics,duration,audio_path,cover_path,cover_thumb_path,cover_display_path&published=eq.true&media_ready=eq.true&order=position.asc,created_at.asc,id.asc",null,6000);
                 new JSONArray(raw);
                 prefs.edit().putString("tracks",raw).putLong("saved_at",System.currentTimeMillis()).apply();
             }catch(Exception e){
@@ -59,8 +59,16 @@ final class Catalog {
         List<MediaItem> items=new ArrayList<>();
         for(int i=0;i<arr.length();i++){
             JSONObject t=arr.getJSONObject(i);
-            MediaMetadata.Builder m=new MediaMetadata.Builder().setTitle(t.getString("title")).setArtist("Minima Soul").setIsPlayable(true).setIsBrowsable(false);
+            if(!t.optBoolean("published") || !t.optBoolean("media_ready")) continue;
+            JSONObject album=t.optJSONObject("albums");
+            JSONObject artist=album==null?null:album.optJSONObject("artists");
+            String artistName=artist==null?"Minima Soul":artist.optString("name","Minima Soul");
+            String albumTitle=album==null?"Sem álbum":album.optString("title","Sem álbum");
+            MediaMetadata.Builder m=new MediaMetadata.Builder().setTitle(t.getString("title")).setArtist(artistName).setAlbumTitle(albumTitle).setIsPlayable(true).setIsBrowsable(false);
             Bundle info=new Bundle();
+            info.putString("album",t.optString("album_id",""));
+            info.putString("artist",album==null?"":album.optString("artist_id",""));
+            info.putString("audio_path",t.getString("audio_path"));
             info.putString("lyrics",t.isNull("lyrics")?"":t.optString("lyrics",""));
             info.putString("subtitle",t.isNull("subtitle")?"":t.optString("subtitle",""));
             info.putLong("duration_ms",Math.max(0,Math.round(t.optDouble("duration",0)*1000)));
